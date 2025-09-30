@@ -1,0 +1,273 @@
+<!doctype html>
+
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
+<title>Color Change Alarm (Web)</title>
+<style>
+  :root{--bg:#0f1720;--card:#0b1220;--muted:#9aa4b2}
+  body{margin:0;font-family:Inter,system-ui,Arial;background:var(--bg);color:#fff;display:flex;gap:12px;flex-direction:column;min-height:100vh;padding:12px}
+  .app{display:grid;grid-template-columns:1fr 320px;gap:12px}
+  .card{background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));padding:10px;border-radius:12px;box-shadow:0 6px 18px rgba(2,6,23,0.6)}
+  #previewWrap{position:relative;border-radius:12px;overflow:hidden;background:#000;height:70vh;min-height:360px}
+  video{width:100%;height:100%;object-fit:cover;transform-origin:center center}
+  canvas#overlay{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+  .controls{padding:8px;display:flex;flex-direction:column;gap:8px}
+  label{font-size:13px;color:var(--muted)}
+  input[type=range]{width:100%}
+  button{padding:8px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-weight:600}
+  .row{display:flex;gap:8px;align-items:center}
+  .muted{color:var(--muted);font-size:13px}
+  .small{font-size:12px}
+  .colorBox{width:36px;height:36px;border-radius:6px;border:1px solid rgba(255,255,255,0.1)}
+  .fileInput{font-size:13px}
+  footer{color:var(--muted);font-size:12px;text-align:center;padding-top:8px}
+  @media(max-width:900px){.app{grid-template-columns:1fr;}.card{width:100%}}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="card" id="left">
+    <div id="previewWrap">
+      <video id="video" playsinline autoplay muted></video>
+      <canvas id="overlay"></canvas>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:8px;align-items:center;justify-content:space-between">
+      <div class="muted small">Drag the circle to choose the target area. Tap "Set Target Color" when ready.</div>
+      <div class="row"><button id="setTarget">Set Target Color</button><button id="clearTarget" style="background:#ef4444">Clear</button></div>
+    </div>
+  </div>  <div class="card controls" id="right">
+    <div>
+      <label>Radius (px)</label>
+      <input id="radius" type="range" min="6" max="200" value="48">
+    </div><div>
+  <label>Zoom (digital)</label>
+  <input id="zoom" type="range" min="1" max="3" step="0.1" value="1">
+</div>
+
+<div>
+  <label>Sensitivity (color distance threshold)</label>
+  <input id="threshold" type="range" min="5" max="200" value="35">
+</div>
+
+<div>
+  <label>Monitoring interval (ms)</label>
+  <input id="interval" type="range" min="100" max="2000" step="100" value="300">
+</div>
+
+<div style="display:flex;gap:8px;align-items:center">
+  <div>
+    <label>Target color</label>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:6px"><div id="targetBox" class="colorBox"></div><div id="targetHex" class="muted small">—</div></div>
+  </div>
+  <div style="margin-left:auto">
+    <label>Current sample</label>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:6px"><div id="sampleBox" class="colorBox"></div><div id="sampleHex" class="muted small">—</div></div>
+  </div>
+</div>
+
+<hr style="border:none;border-top:1px solid rgba(255,255,255,0.04)">
+
+<div>
+  <label>Alarm selection (upload .mp3/.wav) — or use built-in beep</label>
+  <input id="alarmFile" class="fileInput" type="file" accept="audio/*">
+  <div style="display:flex;gap:8px;margin-top:6px">
+    <button id="useBeep">Use Built-in Beep</button>
+    <button id="testAlarm" style="background:#10b981">Test Alarm</button>
+  </div>
+</div>
+
+<div>
+  <label>Volume</label>
+  <input id="volume" type="range" min="0" max="1" step="0.01" value="0.7">
+</div>
+
+<div style="display:flex;gap:8px;margin-top:6px">
+  <button id="start" style="flex:1;background:#4ade80;color:#000">Start Monitoring</button>
+  <button id="stop" style="flex:1;background:#f97316">Stop</button>
+</div>
+
+<div class="muted small" style="margin-top:6px">Note: Camera focusing & zoom behaviour depends on the phone/browser. For best result, point camera, let autofocus settle, then set target color.</div>
+
+  </div>
+</div>
+<footer class="muted small">Open this file in Chrome/Edge on Android. Allow camera when prompted.</footer><script>
+(async function(){
+  const video = document.getElementById('video');
+  const overlay = document.getElementById('overlay');
+  const ctx = overlay.getContext('2d');
+  const setTargetBtn = document.getElementById('setTarget');
+  const clearTargetBtn = document.getElementById('clearTarget');
+  const radiusInput = document.getElementById('radius');
+  const zoomInput = document.getElementById('zoom');
+  const thresholdInput = document.getElementById('threshold');
+  const intervalInput = document.getElementById('interval');
+  const targetBox = document.getElementById('targetBox');
+  const sampleBox = document.getElementById('sampleBox');
+  const targetHex = document.getElementById('targetHex');
+  const sampleHex = document.getElementById('sampleHex');
+  const alarmFile = document.getElementById('alarmFile');
+  const useBeepBtn = document.getElementById('useBeep');
+  const testAlarmBtn = document.getElementById('testAlarm');
+  const startBtn = document.getElementById('start');
+  const stopBtn = document.getElementById('stop');
+  const volumeInput = document.getElementById('volume');
+
+  let targetColor = null; // [r,g,b]
+  let sampleColor = [0,0,0];
+  let radius = Number(radiusInput.value);
+  let zoom = Number(zoomInput.value);
+  let threshold = Number(thresholdInput.value);
+  let interval = Number(intervalInput.value);
+  let monitoring = false;
+  let monitorTimer = null;
+
+  // audio setup
+  const audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+  let alarmBuffer = null;
+  let alarmSource = null;
+  let useBuiltInBeep = true;
+
+  function hexFromRgb([r,g,b]){return '#'+[r,g,b].map(x=>x.toString(16).padStart(2,'0')).join('')}
+  function setBox(el, rgb){el.style.background = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`}
+
+  // request camera
+  try{
+    const constraints = {audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}};
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    video.srcObject = stream;
+    await video.play();
+  }catch(err){alert('Camera access failed: '+err.message)}
+
+  // sync canvas size to video
+  function resize(){
+    overlay.width = overlay.clientWidth;
+    overlay.height = overlay.clientHeight;
+    drawOverlay();
+  }
+  window.addEventListener('resize',resize);
+
+  // movable circle state
+  let circle = {x:0.5,y:0.5,r:radius};
+  function drawOverlay(){
+    const w = overlay.width, h = overlay.height;
+    ctx.clearRect(0,0,w,h);
+    // crosshair
+    ctx.globalAlpha=0.7;
+    ctx.strokeStyle='rgba(255,255,255,0.7)';
+    const cx = circle.x * w, cy = circle.y * h;
+    ctx.beginPath(); ctx.moveTo(cx-14,cy); ctx.lineTo(cx+14,cy); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx,cy-14); ctx.lineTo(cx,cy+14); ctx.stroke();
+    // circle
+    ctx.globalAlpha=0.4;
+    ctx.fillStyle='rgba(255,255,255,0.04)';
+    ctx.beginPath(); ctx.arc(cx,cy,circle.r,0,Math.PI*2); ctx.fill();
+    ctx.globalAlpha=1;
+    ctx.strokeStyle='rgba(255,255,255,0.7)'; ctx.lineWidth=2; ctx.beginPath(); ctx.arc(cx,cy,circle.r,0,Math.PI*2); ctx.stroke();
+  }
+
+  // pointer events to drag
+  overlay.style.pointerEvents='auto';
+  let dragging=false, dragStart=null;
+  overlay.addEventListener('pointerdown',(e)=>{dragging=true;overlay.setPointerCapture(e.pointerId);dragStart={x:e.clientX,y:e.clientY}});
+  overlay.addEventListener('pointermove',(e)=>{if(!dragging) return; const rect=overlay.getBoundingClientRect(); const nx=(e.clientX-rect.left)/rect.width; const ny=(e.clientY-rect.top)/rect.height; circle.x=Math.max(0,Math.min(1,nx)); circle.y=Math.max(0,Math.min(1,ny)); drawOverlay();});
+  overlay.addEventListener('pointerup',(e)=>{dragging=false;dragStart=null;overlay.releasePointerCapture(e.pointerId)});
+  overlay.addEventListener('pointercancel',()=>{dragging=false});
+
+  // update params
+  radiusInput.addEventListener('input',()=>{radius=Number(radiusInput.value); circle.r = radius; drawOverlay();});
+  zoomInput.addEventListener('input',()=>{zoom=Number(zoomInput.value); video.style.transform = `scale(${zoom})`; overlay.style.transform = `scale(${zoom})`; drawOverlay();});
+  thresholdInput.addEventListener('input',()=>{threshold=Number(thresholdInput.value)});
+  intervalInput.addEventListener('input',()=>{interval=Number(intervalInput.value); if(monitoring){stopMonitoring(); startMonitoring()}});
+
+  setTargetBtn.addEventListener('click',()=>{ if(!video.videoWidth) return alert('Video not ready'); captureSample(true);});
+  clearTargetBtn.addEventListener('click',()=>{targetColor=null; targetBox.style.background='transparent'; targetHex.textContent='—'});
+
+  // sampling and color math
+  const sampleCanvas = document.createElement('canvas');
+  const sampleCtx = sampleCanvas.getContext('2d');
+
+  function captureSample(setAsTarget=false){
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if(!vw || !vh) return;
+    // map overlay circle to video pixel coords
+    const rect = overlay.getBoundingClientRect();
+    const cx = Math.round(circle.x * vw);
+    const cy = Math.round(circle.y * vh);
+    const r = Math.round(circle.r * (vw/overlay.width));
+    // draw frame to sampleCanvas at video size
+    sampleCanvas.width = vw; sampleCanvas.height = vh;
+    sampleCtx.drawImage(video,0,0,vw,vh);
+    const img = sampleCtx.getImageData(Math.max(0,cx-r),Math.max(0,cy-r),Math.min(vw,2*r),Math.min(vh,2*r));
+    // average pixels that fall inside the circle
+    let rsum=0,gsum=0,bsum=0,count=0;
+    const w = img.width, h=img.height; const cxLocal = Math.min(r,w/2); const cyLocal = Math.min(r,h/2);
+    for(let y=0;y<h;y++){
+      for(let x=0;x<w;x++){
+        const dx = x - cxLocal; const dy = y - cyLocal; if(dx*dx+dy*dy > r*r) continue;
+        const idx = (y*w + x)*4;
+        rsum += img.data[idx]; gsum += img.data[idx+1]; bsum += img.data[idx+2]; count++;
+      }
+    }
+    if(count===0) return;
+    const avg = [Math.round(rsum/count),Math.round(gsum/count),Math.round(bsum/count)];
+    sampleColor = avg; setBox(sampleBox,avg); sampleHex.textContent = hexFromRgb(avg);
+    if(setAsTarget){ targetColor = avg; setBox(targetBox,avg); targetHex.textContent = hexFromRgb(avg); }
+    return avg;
+  }
+
+  // color distance (Euclidean in RGB)
+  function colorDistance(a,b){
+    return Math.sqrt((a[0]-b[0])**2 + (a[1]-b[1])**2 + (a[2]-b[2])**2);
+  }
+
+  // monitoring
+  function startMonitoring(){ if(monitoring) return; monitoring=true; monitorLoop(); }
+  function stopMonitoring(){ monitoring=false; if(monitorTimer) {clearTimeout(monitorTimer); monitorTimer=null;} stopAlarm(); }
+
+  async function monitorLoop(){
+    if(!monitoring) return;
+    captureSample(false);
+    if(targetColor){ const dist = colorDistance(sampleColor,targetColor); if(dist > threshold){ triggerAlarm(); }}
+    monitorTimer = setTimeout(()=>requestAnimationFrame(monitorLoop), interval);
+  }
+
+  // alarm playback
+  function stopAlarm(){ if(alarmSource){ try{ alarmSource.stop(); }catch(e){} alarmSource=null;} }
+
+  function triggerAlarm(){ if(useBuiltInBeep){ // create oscillator looping
+      if(alarmSource) return; const o = audioCtx.createOscillator(); const g = audioCtx.createGain(); o.type='sine'; o.frequency.value = 800; g.gain.value = Number(volumeInput.value); o.connect(g); g.connect(audioCtx.destination); o.start(); alarmSource = o; // keep reference to stop later
+    } else {
+      if(!alarmBuffer) return; if(alarmSource) return; const src = audioCtx.createBufferSource(); src.buffer = alarmBuffer; const g = audioCtx.createGain(); g.gain.value = Number(volumeInput.value); src.connect(g); g.connect(audioCtx.destination); src.loop = true; src.start(); alarmSource = src;
+    }
+    // try vibration if available
+    if(navigator.vibrate) navigator.vibrate([200,100,200]);
+  }
+
+  // load uploaded file
+  alarmFile.addEventListener('change', async (e)=>{
+    const f = e.target.files[0]; if(!f) return; useBuiltInBeep=false;
+    const arr = await f.arrayBuffer(); const buf = await audioCtx.decodeAudioData(arr); alarmBuffer = buf; alert('Uploaded and ready. Click Test Alarm.');
+  });
+
+  useBeepBtn.addEventListener('click',()=>{useBuiltInBeep=true; alarmBuffer=null; alert('Using built-in beep.')});
+
+  testAlarmBtn.addEventListener('click',async ()=>{ if(audioCtx.state==='suspended') await audioCtx.resume(); // play for 2s
+    triggerAlarm(); setTimeout(()=>{ stopAlarm(); },2000);
+  });
+
+  startBtn.addEventListener('click',async ()=>{ if(audioCtx.state==='suspended') await audioCtx.resume(); startMonitoring(); });
+  stopBtn.addEventListener('click',()=>{ stopMonitoring(); });
+
+  // resize and initial draw when video metadata ready
+  video.addEventListener('loadedmetadata',()=>{ resize(); // set initial circle center
+    circle.x=0.5; circle.y=0.5; circle.r=radius; drawOverlay();
+  });
+
+  // keep overlay drawing loop for UI
+  function uiLoop(){ drawOverlay(); requestAnimationFrame(uiLoop);} uiLoop();
+
+})();
+</script></body>
+</html>
